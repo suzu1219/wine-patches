@@ -1,0 +1,15 @@
+--- a/dlls/winegstreamer/quartz_parser.c
++++ b/dlls/winegstreamer/quartz_parser.c
+@@ -2072,6 +2072,12 @@
+         SourceSeekingImpl_SetPositions(iface, current, current_flags, stop, stop_flags);
+         return S_OK;
+     }
++
++    /* Always flush when not stopped. With AM_SEEKING_NoFlush, a streaming
++     * thread blocked in a paused downstream renderer's Receive() keeps holding
++     * flushing_cs, and nothing would release it, so the seek below deadlocks.
++     * Flushing unblocks the renderer. */
++    current_flags &= ~AM_SEEKING_NoFlush;
+ 
+     if (!(current_flags & AM_SEEKING_NoFlush))
+     {

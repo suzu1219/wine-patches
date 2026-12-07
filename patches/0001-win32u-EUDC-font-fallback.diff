@@ -1,0 +1,85 @@
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -2760,14 +2760,82 @@
+     child->base_font = font;
+     list_add_tail( &font->child_fonts, &child->entry );
+     TRACE( "created child font %p for base %p\n", child, font );
++}
++
++/* EUDC (end-user-defined characters). On Windows, characters missing from a
++ * font are taken from the EUDC font registered under HKCU\EUDC\<codepage>,
++ * either per face name or as SystemDefaultEUDCFont. Some applications ship
++ * their own EUDC font, write its path there and draw characters from the
++ * private use area with it. Add that font as the first linked child font.
++ * Called with font_lock held. */
++static WCHAR eudc_path[MAX_PATH];
++static WCHAR eudc_family[LF_FACESIZE];
++
++static BOOL load_eudc_value( HKEY key, const WCHAR *name, WCHAR *path )
++{
++    char buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[MAX_PATH * sizeof(WCHAR)])];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buffer;
++    ULONG len;
++
++    if (!(len = query_reg_value( key, name, info, sizeof(buffer) - sizeof(WCHAR) ))) return FALSE;
++    if (info->Type != REG_SZ && info->Type != REG_EXPAND_SZ) return FALSE;
++    memcpy( path, info->Data, len );
++    path[len / sizeof(WCHAR)] = 0;
++    return path[0] != 0;
++}
++
++static const WCHAR *get_eudc_family( const WCHAR *face_name )
++{
++    static const WCHAR system_defaultW[] = {'S','y','s','t','e','m','D','e','f','a','u','l','t','E','U','D','C','F','o','n','t',0};
++    WCHAR path[MAX_PATH], *nt_path, *base;
++    struct gdi_font_face *face;
++    char keyname[32];
++    HKEY key;
++    BOOL found;
++
++    snprintf( keyname, sizeof(keyname), "EUDC\\%u", ansi_cp.CodePage );
++    if (!(key = reg_open_hkcu_key( keyname ))) return NULL;
++    found = (face_name && load_eudc_value( key, face_name, path )) || load_eudc_value( key, system_defaultW, path );
++    NtClose( key );
++    if (!found) return NULL;
++
++    if (wcsicmp( path, eudc_path ))
++    {
++        lstrcpynW( eudc_path, path, MAX_PATH );
++        eudc_family[0] = 0;
++        if (!wcschr( path, '\\' ))
++        {
++            nt_path = malloc( (MAX_PATH + 32) * sizeof(WCHAR) );
++            get_fonts_win_dir_path( path, nt_path );
++        }
++        else nt_path = get_nt_path( path );
++        if (nt_path)
++        {
++            font_funcs->add_font( nt_path, ADDFONT_ALLOW_BITMAP | ADDFONT_ADD_RESOURCE );
++            free( nt_path );
++        }
++        base = wcsrchr( path, '\\' );
++        base = base ? base + 1 : path;
++        if ((face = find_face_from_filename( base, NULL )))
++        {
++            lstrcpynW( eudc_family, face->family->family_name, LF_FACESIZE );
++            release_face( face );
++        }
++        TRACE( "EUDC font %s family %s\n", debugstr_w(path), debugstr_w(eudc_family) );
++    }
++    return eudc_family[0] ? eudc_family : NULL;
+ }
+ 
+ static void create_child_font_list( struct gdi_font *font )
+ {
++    const WCHAR *eudc;
+     struct gdi_font_link *font_link;
+     struct gdi_font_link_entry *entry;
+     const WCHAR* font_name = (WCHAR *)font->otm.otmpFaceName;
+ 
++    if ((eudc = get_eudc_family( font_name )) && facename_compare( font_name, eudc, -1 ))
++        add_child_font( font, eudc );
++
+     if ((font_link = find_gdi_font_link( font_name )))
+     {
+         TRACE("found entry in system list\n");
